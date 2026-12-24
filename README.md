@@ -1,4 +1,4 @@
-# ShareSound
+# <img src="assets/icon.png" width="40" alt=""> ShareSound
 
 Play your PC's sound on several Bluetooth headphones at once.
 

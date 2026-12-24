@@ -5,12 +5,18 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use eframe::egui::{self, Color32, RichText};
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use sharesound::config::{Config, Headphone};
 use sharesound::device::{self, Device};
 use sharesound::engine::{Engine, MAX_DELAY_MS};
-use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError};
+use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, WPARAM};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::CreateMutexW;
-use windows_core::w;
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetSystemMetrics, ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_DEFAULTCOLOR, LoadImageW, SM_CXICON,
+    SM_CXSMICON, SendMessageW, WM_SETICON,
+};
+use windows_core::{PCWSTR, w};
 
 const GOOD: Color32 = Color32::from_rgb(90, 190, 120);
 const WAITING: Color32 = Color32::from_rgb(225, 165, 70);
@@ -26,14 +32,50 @@ fn main() -> eframe::Result {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([460.0, 740.0])
             .with_min_inner_size([400.0, 420.0])
+            // No icon from the library, which would shrink the large one. See `set_icon`.
+            .with_icon(egui::IconData::default())
             .with_active(!testing),
         ..Default::default()
     };
     eframe::run_native(
         concat!("ShareSound ", env!("CARGO_PKG_VERSION")),
         options,
-        Box::new(|_| Ok(Box::new(App::new()))),
+        Box::new(|cc| {
+            set_icon(cc);
+            Ok(Box::new(App::new()))
+        }),
     )
+}
+
+/// Gives the window the icon that build.rs puts into the exe as number 1. Windows picks the drawing
+/// made for each size.
+fn set_icon(window: &impl HasWindowHandle) {
+    let Ok(handle) = window.window_handle() else {
+        return;
+    };
+    let RawWindowHandle::Win32(handle) = handle.as_raw() else {
+        return;
+    };
+    let window = HWND(handle.hwnd.get() as _);
+    for (kind, metric) in [(ICON_SMALL, SM_CXSMICON), (ICON_BIG, SM_CXICON)] {
+        unsafe {
+            let size = GetSystemMetrics(metric);
+            let exe = GetModuleHandleW(None).unwrap_or_default();
+            let number = PCWSTR(1 as _);
+            let icon = LoadImageW(
+                Some(exe.into()),
+                number,
+                IMAGE_ICON,
+                size,
+                size,
+                LR_DEFAULTCOLOR,
+            );
+            if let Ok(icon) = icon {
+                let (kind, icon) = (WPARAM(kind as usize), LPARAM(icon.0 as isize));
+                SendMessageW(window, WM_SETICON, Some(kind), Some(icon));
+            }
+        }
+    }
 }
 
 struct App {

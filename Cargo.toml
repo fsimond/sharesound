@@ -8,6 +8,7 @@ repository = "https://github.com/fsimond/sharesound"
 
 [dependencies]
 eframe = "0.38.1"
+raw-window-handle = "0.6"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 windows-core = "0.101.0"
@@ -25,12 +26,18 @@ features = [
     "Win32_Security",
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
+    "Win32_System_LibraryLoader",
     "Win32_System_Performance",
     "Win32_System_Registry",
     "Win32_System_Threading",
     "Win32_System_Variant",
     "Win32_UI_Shell_PropertiesSystem",
+    "Win32_UI_WindowsAndMessaging",
 ]
+
+[build-dependencies]
+# Puts the icon into the exe.
+winresource = "0.1"
 
 # The audio threads must keep up even in a debug build.
 [profile.dev]
