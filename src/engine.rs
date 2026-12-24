@@ -4,16 +4,16 @@
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::device::{self, CHANNELS, Player, RATE, Recorder};
 use crate::timeline::{Reader, Timeline};
 use windows::Win32::System::Threading::AvSetMmThreadCharacteristicsW;
 use windows_core::{Result, w};
 
-/// The time between recording and playing, before any extra delay. It covers the device buffer
-/// (40 ms) and late packets.
-const BASE_MS: f32 = 70.0;
+/// The usual time between recording and playing, before any extra delay. Even 0 leaves a small
+/// reserve, see `queue_ms`.
+pub const MARGIN_MS: f32 = 0.0;
 pub const MAX_DELAY_MS: f32 = 500.0;
 
 /// A number that the window and the audio threads share.
@@ -39,7 +39,7 @@ pub struct Output {
     pub playing: AtomicBool,
     /// How many times the headphone was opened, to notice reconnections.
     pub opened: AtomicU32,
-    /// How many blocks came too late from the recording.
+    /// How many blocks came too late, from the recording or to the device.
     pub gaps: AtomicU32,
     stop: AtomicBool,
 }
@@ -52,6 +52,8 @@ pub struct State {
     pub recording: AtomicBool,
     /// Plays a click every second, to set the delays by ear.
     pub clicks: AtomicBool,
+    /// The time between recording and playing, before any extra delay.
+    pub margin_ms: Shared,
     timeline: Mutex<Timeline>,
     stop: AtomicBool,
 }
@@ -60,6 +62,18 @@ impl State {
     pub fn output(&self, id: &str) -> Option<Arc<Output>> {
         let outputs = self.outputs.lock().unwrap();
         outputs.iter().find(|output| output.id == id).cloned()
+    }
+
+    /// The gaps on all outputs together.
+    pub fn gaps(&self) -> u32 {
+        let outputs = self.outputs.lock().unwrap();
+        outputs.iter().map(|output| output.gaps.load(Relaxed)).sum()
+    }
+
+    pub fn clear_gaps(&self) {
+        for output in self.outputs.lock().unwrap().iter() {
+            output.gaps.store(0, Relaxed);
+        }
     }
 
     /// Whether the sound goes all the way from the source to at least one headphone.
@@ -82,6 +96,7 @@ impl Engine {
             state: Arc::default(),
             threads: Vec::new(),
         };
+        engine.state.margin_ms.set(MARGIN_MS);
         let id = source.to_string();
         engine.spawn(move |state| retry(&[&state.stop], &state.recording, || record(state, &id)));
         // A device with nothing to play stops, and the recording with it. Silence keeps it going.
@@ -196,6 +211,14 @@ fn record(state: &State, id: &str) -> Result<()> {
     Ok(())
 }
 
+/// Windows plays 10 ms at a time, and hands over each recording at least that long before it is heard.
+const PERIOD_MS: f32 = 10.0;
+
+/// How much sound to queue on the device: half of the reserve. The other half covers late recordings.
+fn queue_ms(margin_ms: f32) -> f32 {
+    ((margin_ms + PERIOD_MS) / 2.0).max(PERIOD_MS)
+}
+
 /// Replaces the sound with a short tick at the start of every second.
 fn add_clicks(samples: &mut [f32], start: u64) {
     for (index, frame) in samples.chunks_exact_mut(CHANNELS).enumerate() {
@@ -209,17 +232,25 @@ fn play(state: &State, output: &Output) -> Result<()> {
     let player = Player::open(&output.id)?;
     let mut reader = Reader::default();
     let mut volume = 0.0;
+    // Until when the queued sound lasts.
+    let mut lasts: Option<Instant> = None;
     output.opened.fetch_add(1, Relaxed);
     output.playing.store(true, Relaxed);
     while !stopped(&[&state.stop, &output.stop]) {
-        player.play(|out, queued| {
-            let delay = BASE_MS + output.delay_ms.get().clamp(0.0, MAX_DELAY_MS);
+        let margin = state.margin_ms.get();
+        let ahead = (queue_ms(margin) * RATE as f32 / 1000.0) as u32;
+        player.play_ahead(ahead, |out, queued| {
+            let delay = margin + output.delay_ms.get().clamp(0.0, MAX_DELAY_MS);
             let distance = (delay * RATE as f32 / 1000.0) as f64;
             {
                 let timeline = state.timeline.lock().unwrap();
                 let live = timeline.live(device::now()) + queued as f64;
                 reader.read(&timeline, live, distance, out);
-                if reader.starved(&timeline) {
+                let now = Instant::now();
+                let ran_out = lasts.is_some_and(|end| now > end);
+                let left = (queued + out.len() / CHANNELS) as f32 / RATE as f32;
+                lasts = Some(now + Duration::from_secs_f32(left + PERIOD_MS / 1000.0));
+                if ran_out || reader.starved(&timeline) {
                     output.gaps.fetch_add(1, Relaxed);
                 }
             }

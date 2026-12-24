@@ -262,10 +262,15 @@ impl Player {
     /// Waits for room in the device's buffer, then has `fill` write it. `fill` also receives the
     /// number of frames still queued ahead of the new ones.
     pub fn play(&self, fill: impl FnOnce(&mut [f32], usize)) -> Result<()> {
+        self.play_ahead(self.size, fill)
+    }
+
+    /// Like `play`, but keeps at most `ahead` frames queued.
+    pub fn play_ahead(&self, ahead: u32, fill: impl FnOnce(&mut [f32], usize)) -> Result<()> {
         unsafe {
             WaitForSingleObject(self.signal.0, 200);
             let queued = self.client.GetCurrentPadding()?;
-            let room = self.size - queued;
+            let room = ahead.min(self.size).saturating_sub(queued);
             if room == 0 {
                 return Ok(());
             }

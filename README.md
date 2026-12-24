@@ -33,8 +33,10 @@ one keeps its delay and volume for next time. Windows returns to its usual outpu
 
 - **Number of headphones:** the app sets no limit, but a Bluetooth adapter has one, probably two or
   three headphones. If the sound breaks up, try one fewer. Wired outputs do not count.
-- **Video:** the sound arrives about a tenth of a second late, on top of the usual Bluetooth delay.
-  Some video players can shift the sound to make up for it.
+- **Video:** Bluetooth headphones play late, and ShareSound adds about 20 ms. Some video players can
+  shift the sound to make up for it.
+- **Crackles:** if the PC is busy, raise the safety margin under **Advanced**. The sound then comes
+  later by the same amount.
 - **Calls:** a headphone may drop to phone quality while its microphone is in use.
 - **Delays are set by ear,** because Windows cannot tell how long a Bluetooth headphone takes to play.
 - **No sound after a crash?** Open ShareSound again: it takes Windows off the silent output. You can

@@ -8,7 +8,7 @@ use eframe::egui::{self, Color32, RichText};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use sharesound::config::{Config, Headphone};
 use sharesound::device::{self, Device};
-use sharesound::engine::{Engine, MAX_DELAY_MS};
+use sharesound::engine::{Engine, MARGIN_MS, MAX_DELAY_MS};
 use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::CreateMutexW;
@@ -163,6 +163,7 @@ impl App {
         let Some(engine) = &mut self.engine else {
             return;
         };
+        engine.state.margin_ms.set(self.config.margin_ms);
         engine.set_outputs(&chosen.clone().map(|h| h.id.as_str()).collect::<Vec<_>>());
         for headphone in chosen {
             if let Some(output) = engine.state.output(&headphone.id) {
@@ -385,6 +386,32 @@ impl App {
         });
         ui.weak(
             "Pick one with nothing plugged in. Windows returns to its usual output when you stop.",
+        );
+        ui.collapsing("Advanced", |ui| self.advanced(ui));
+    }
+
+    fn advanced(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.label("Safety margin");
+            let margin = egui::Slider::new(&mut self.config.margin_ms, 0.0..=150.0);
+            ui.add(margin.step_by(5.0).max_decimals(0).suffix(" ms"));
+            let usual = self.config.margin_ms == MARGIN_MS;
+            if ui.add_enabled(!usual, egui::Button::new("Reset")).clicked() {
+                self.config.margin_ms = MARGIN_MS;
+            }
+        });
+        if let Some(engine) = &self.engine {
+            ui.label(format!(
+                "Gaps since the last change: {}",
+                engine.state.gaps()
+            ));
+            if self.config.margin_ms != self.saved.margin_ms {
+                engine.state.clear_gaps();
+            }
+        }
+        ui.weak(
+            "Raise it if the sound crackles or the gaps keep rising. The sound then comes later by \
+             the same amount.",
         );
     }
 }

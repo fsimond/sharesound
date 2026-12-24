@@ -4,6 +4,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+use crate::engine::MARGIN_MS;
+
 #[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Tuning {
@@ -37,6 +39,8 @@ pub struct Config {
     /// The settings of every device used so far, by id, for when it is picked again.
     pub remembered: BTreeMap<String, Tuning>,
     pub source: String,
+    /// How far the sound stays behind the recording. A smaller margin is closer to the video.
+    pub margin_ms: f32,
     /// The Windows output to return to. Only set while playing, so finding it at launch means that
     /// the app was cut short.
     pub restore: Option<String>,
@@ -48,6 +52,7 @@ impl Default for Config {
             headphones: vec![Headphone::default(); 2],
             remembered: BTreeMap::new(),
             source: String::new(),
+            margin_ms: MARGIN_MS,
             restore: None,
         }
     }
@@ -92,6 +97,7 @@ mod tests {
         assert_eq!(config.headphones.len(), 2);
         assert_eq!(config.headphones[1].tuning.delay_ms, 225.0);
         assert_eq!(config.headphones[1].tuning.volume, 0.5);
+        assert_eq!(config.margin_ms, MARGIN_MS);
         let again: Config = serde_json::from_slice(&serde_json::to_vec(&config).unwrap()).unwrap();
         assert!(again == config);
     }
