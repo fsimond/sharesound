@@ -1,0 +1,48 @@
+name: Report a problem
+description: Something does not work, or does not sound right
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What did you do, what did you expect, and what did you hear or see? A screenshot of the window helps.
+    validations:
+      required: true
+  - type: textarea
+    id: devices
+    attributes:
+      label: Devices you shared with
+      description: The model of each headphone or speaker, and whether it is Bluetooth or wired.
+      placeholder: |
+        Bose QC35 II, Bluetooth
+        Laptop speakers
+    validations:
+      required: true
+  - type: input
+    id: adapter
+    attributes:
+      label: Bluetooth adapter
+      description: In Device Manager, under Bluetooth. Say if it is a USB dongle.
+      placeholder: Intel AX210, built in
+  - type: input
+    id: silent
+    attributes:
+      label: Silent output
+      description: The one chosen at the bottom of the window.
+      placeholder: Realtek Digital Output
+  - type: input
+    id: windows
+    attributes:
+      label: Windows version
+      description: Press Windows+R, then type winver.
+      placeholder: Windows 11 25H2, build 26200.1234
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: ShareSound version
+      description: The number in the title of the window.
+      placeholder: "0.1.0"
+    validations:
+      required: true

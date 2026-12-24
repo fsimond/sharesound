@@ -30,7 +30,7 @@ fn main() -> eframe::Result {
         ..Default::default()
     };
     eframe::run_native(
-        "ShareSound",
+        concat!("ShareSound ", env!("CARGO_PKG_VERSION")),
         options,
         Box::new(|_| Ok(Box::new(App::new()))),
     )
