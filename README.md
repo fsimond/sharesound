@@ -32,3 +32,12 @@ Settings are in `%LOCALAPPDATA%\ShareSound` (`SHARESOUND_DATA` changes the folde
 - `cargo run --release --example switchcheck -- SOURCE OUT2`: switching the Windows output.
 - `cargo run --release --example probe`: lists the devices.
 - `cargo run --release --example sessions`: shows which program plays on which device.
+
+## Releasing
+
+Set the version in `Cargo.toml`, commit, then push a tag with the same number, such as `v0.1.0`.
+GitHub builds `sharesound.exe` and publishes it as a release.
+
+## Licence
+
+[MIT](LICENSE)
