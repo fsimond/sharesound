@@ -160,17 +160,33 @@ pub fn rank(id: &str) -> u64 {
 /// above `source` again, in the same order as before. Otherwise Windows would fall back to the
 /// silent output as soon as a headphone disconnects.
 pub fn leave(source: &str, previous: Option<&str>) -> Result<()> {
-    let now = default_id()?;
-    let mut others = list()?;
-    others.retain(|device| device.connected && device.id != source);
+    let mut devices = list()?;
+    devices.retain(|device| device.connected);
+    devices.sort_by_cached_key(|device| rank(&device.id));
+    let ids: Vec<_> = devices.iter().map(|device| device.id.as_str()).collect();
+    step_back(&ids, &default_id()?, source, previous, set_default);
+    Ok(())
+}
+
+/// The order in which `leave` makes devices the default. `ids` has the lowest rank first. This is
+/// needed even when Windows is already off `source`, which still has the second highest rank then.
+fn step_back(
+    ids: &[&str],
+    now: &str,
+    source: &str,
+    previous: Option<&str>,
+    mut set: impl FnMut(&str) -> Result<()>,
+) {
     // A default that the user chose in the meantime wins.
-    let wanted = if now != source {
-        Some(now.as_str())
-    } else {
-        previous
-    };
-    others.sort_by_cached_key(|device| (Some(device.id.as_str()) == wanted, rank(&device.id)));
-    others.iter().try_for_each(|device| set_default(&device.id))
+    let wanted = if now != source { Some(now) } else { previous };
+    let (last, others): (Vec<&str>, Vec<&str>) = ids
+        .iter()
+        .filter(|id| **id != source)
+        .partition(|id| Some(**id) == wanted);
+    for id in others.into_iter().chain(last) {
+        // One that fails, such as a headphone switched off just now, must not hold up the rest.
+        let _ = set(id);
+    }
 }
 
 /// An event that Windows signals each time a stream is ready for more work.
@@ -324,3 +340,36 @@ impl Drop for Recorder {
 // Used by one thread at a time; WASAPI objects are free-threaded.
 unsafe impl Send for Player {}
 unsafe impl Send for Recorder {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Leaves "silent" and returns the devices from the lowest rank to the default.
+    fn after_leaving(ranks: [&str; 4], previous: &str, broken: &str) -> Vec<String> {
+        let mut windows = ranks.map(String::from).to_vec();
+        step_back(&ranks, ranks[3], "silent", Some(previous), |id| {
+            if id == broken {
+                return Err(windows::Win32::Foundation::E_FAIL.into());
+            }
+            windows.retain(|other| other != id);
+            windows.push(id.to_string());
+            Ok(())
+        });
+        windows
+    }
+
+    #[test]
+    fn windows_never_falls_back_to_the_silent_output() {
+        // An ordinary stop returns to the usual output.
+        let left = after_leaving(["monitor", "speakers", "headset", "silent"], "headset", "");
+        assert_eq!(left, ["silent", "monitor", "speakers", "headset"]);
+        // The user chose the speakers while sharing. They stay, and the silent output still goes last.
+        let left = after_leaving(["monitor", "headset", "silent", "speakers"], "headset", "");
+        assert_eq!(left, ["silent", "monitor", "headset", "speakers"]);
+        // A device that fails does not keep Windows from the usual output.
+        let ranks = ["monitor", "speakers", "headset", "silent"];
+        let left = after_leaving(ranks, "headset", "monitor");
+        assert_eq!(left, ["monitor", "silent", "speakers", "headset"]);
+    }
+}

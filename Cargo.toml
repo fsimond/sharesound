@@ -1,6 +1,6 @@
 [package]
 name = "sharesound"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 description = "Play the PC's sound on several Bluetooth headphones at once"
 license = "MIT"

@@ -85,23 +85,31 @@ struct App {
     engine: Option<Engine>,
 }
 
+/// Nobody can hear the source, so Windows must never be left on it. The output to return to is only
+/// forgotten once Windows is off the source, so that the next launch can try again.
+fn leave_source(config: &mut Config) {
+    if device::default_id().is_ok_and(|now| now == config.source) {
+        let _ = device::leave(&config.source, config.restore.as_deref());
+    }
+    if device::default_id().is_ok_and(|now| now != config.source) {
+        config.restore = None;
+    }
+}
+
 impl App {
     fn new() -> Self {
         device::init_com();
         let mut config = Config::load();
         let saved = config.clone();
-        // Nobody can hear the source, so Windows must never be left on it.
-        let previous = config.restore.take();
-        if device::default_id().is_ok_and(|now| now == config.source) {
-            let _ = device::leave(&config.source, previous.as_deref());
-        }
+        leave_source(&mut config);
 
         let first = device::list().unwrap_or_default();
         if !first.iter().any(|d| d.id == config.source) {
             // A digital output usually has nothing plugged in, so nobody hears it.
+            let used = |d: &Device| config.headphones.iter().any(|h| h.id == d.id);
             let silent = first
                 .iter()
-                .find(|d| d.connected && d.name.contains("Digital"));
+                .find(|d| d.connected && d.name.contains("Digital") && !used(d));
             config.source = silent.map(|d| d.id.clone()).unwrap_or_default();
         }
         let devices = Arc::new(Mutex::new(first));
@@ -124,16 +132,22 @@ impl App {
     }
 
     fn start(&mut self) {
-        let previous = device::default_id().ok();
-        self.config.restore = previous.clone();
+        let source = &self.config.source;
+        // If Windows is still stuck on the source, the older record is the right one.
+        if let Ok(now) = device::default_id()
+            && now != *source
+        {
+            self.config.restore = Some(now);
+        }
+        let previous = self.config.restore.as_ref().unwrap_or(source).clone();
         self.save();
-        self.engine = Some(Engine::start(&self.config.source, previous));
+        self.engine = Some(Engine::start(&self.config.source, Some(previous)));
         self.apply();
     }
 
     fn stop(&mut self) {
         if self.engine.take().is_some() {
-            self.config.restore = None;
+            leave_source(&mut self.config);
             self.save();
         }
     }
@@ -172,6 +186,13 @@ impl App {
             Some("Choose at least one device.")
         } else if self.config.source.is_empty() {
             Some("Choose a silent output below.")
+        } else if self
+            .config
+            .headphones
+            .iter()
+            .any(|h| h.id == self.config.source)
+        {
+            Some("The silent output cannot be one of your devices.")
         } else {
             None
         }
@@ -211,6 +232,7 @@ impl App {
                     ui,
                     &format!("device {index}"),
                     &headphone.id,
+                    &headphone.name,
                     devices,
                     &taken,
                 ) {
@@ -312,6 +334,8 @@ impl App {
                 WAITING,
                 "Windows switched to another device, so its sound is not shared.",
             )
+        } else if state.as_ref().is_some_and(|state| !state.ready()) {
+            (WAITING, "Waiting for one of your devices to connect.")
         } else if clicks {
             (
                 WAITING,
@@ -330,6 +354,7 @@ impl App {
             };
             if ui
                 .add_enabled(state.is_some(), egui::Button::new(label))
+                .on_disabled_hover_text("Start sharing first.")
                 .clicked()
                 && let Some(state) = &state
             {
@@ -354,7 +379,7 @@ impl App {
         ui.label("Silent output that Windows plays to");
         let taken = self.taken(None);
         ui.add_enabled_ui(!running, |ui| {
-            if let Some(device) = pick(ui, "source", &self.config.source, devices, &taken) {
+            if let Some(device) = pick(ui, "source", &self.config.source, "", devices, &taken) {
                 self.config.source = device.id;
             }
         });
@@ -369,13 +394,16 @@ fn pick(
     ui: &mut egui::Ui,
     salt: &str,
     current: &str,
+    saved_name: &str,
     devices: &[Device],
     taken: &[String],
 ) -> Option<Device> {
-    let shown = devices
-        .iter()
-        .find(|d| d.id == current)
-        .map_or("Choose…", |d| d.name.as_str());
+    // Windows does not list Bluetooth devices while Bluetooth is off, but the choice is kept.
+    let listed = devices.iter().find(|d| d.id == current);
+    let shown = match listed.map_or(saved_name, |d| d.name.as_str()) {
+        "" => "Choose…",
+        name => name,
+    };
     let mut choice = None;
     egui::ComboBox::from_id_salt(salt)
         .width(ui.available_width())

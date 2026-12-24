@@ -61,6 +61,12 @@ impl State {
         let outputs = self.outputs.lock().unwrap();
         outputs.iter().find(|output| output.id == id).cloned()
     }
+
+    /// Whether the sound goes all the way from the source to at least one headphone.
+    pub fn ready(&self) -> bool {
+        let outputs = self.outputs.lock().unwrap();
+        self.recording.load(Relaxed) && outputs.iter().any(|output| output.playing.load(Relaxed))
+    }
 }
 
 pub struct Engine {
@@ -70,7 +76,7 @@ pub struct Engine {
 
 impl Engine {
     /// Starts recording `source`. Nothing plays until `set_outputs`. With `previous` set, Windows is
-    /// switched to the source, and back to `previous` when the engine stops.
+    /// switched to the source once a headphone plays, and back to `previous` when the engine stops.
     pub fn start(source: &str, previous: Option<String>) -> Self {
         let mut engine = Self {
             state: Arc::default(),
@@ -239,6 +245,13 @@ fn play(state: &State, output: &Output) -> Result<()> {
 /// Windows moves its default output to a headphone as soon as it connects, which would bypass the
 /// app. This moves it back to the source, but respects any other choice the user makes.
 fn hold_default(state: &State, source: &str, previous: &str) {
+    // Until a headphone plays, switching would only silence the PC.
+    while !state.ready() {
+        if state.stop.load(Relaxed) {
+            return;
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
     let _ = device::set_default(source);
     while !state.stop.load(Relaxed) {
         pause(&[&state.stop]);
