@@ -74,8 +74,8 @@ take part of a device's name, such as `"Digital Output"`:
 
 `SHARESOUND_DATA` sets another settings folder, for tests.
 
-To release, set the version in `Cargo.toml`, commit, then push a tag with the same number, such as
-`v0.1.0`. GitHub builds the exe and publishes it.
+To release, set the version in `Cargo.toml`, run `cargo check` to update `Cargo.lock`, commit both,
+then push a tag with the same number, such as `v0.1.0`. GitHub builds the exe and publishes it.
 
 ## Licence
 

@@ -2,7 +2,9 @@
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::fs::{self, File};
+use std::io::Write;
+use std::path::{Path, PathBuf};
 
 use crate::engine::MARGIN_MS;
 
@@ -69,7 +71,7 @@ fn path() -> Option<PathBuf> {
 impl Config {
     pub fn load() -> Self {
         path()
-            .and_then(|path| std::fs::read(path).ok())
+            .and_then(|path| fs::read(path).ok())
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .unwrap_or_default()
     }
@@ -77,10 +79,20 @@ impl Config {
     pub fn save(&self) {
         let Some(path) = path() else { return };
         if let (Some(folder), Ok(text)) = (path.parent(), serde_json::to_vec_pretty(self)) {
-            let _ = std::fs::create_dir_all(folder);
-            let _ = std::fs::write(path, text);
+            let _ = fs::create_dir_all(folder);
+            let _ = replace(&path, &text);
         }
     }
+}
+
+/// Writes a new file first, so that a save that is cut short leaves the old settings as they were.
+fn replace(path: &Path, text: &[u8]) -> std::io::Result<()> {
+    let new = path.with_extension("new");
+    let mut file = File::create(&new)?;
+    file.write_all(text)?;
+    file.sync_all()?;
+    drop(file);
+    fs::rename(new, path)
 }
 
 #[cfg(test)]

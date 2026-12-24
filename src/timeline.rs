@@ -11,6 +11,10 @@ use std::sync::OnceLock;
 const TAPS: usize = 32;
 const PHASES: usize = 256;
 
+/// Packets follow each other to within a fraction of a millisecond. A hole larger than this (5 ms)
+/// means that sound was lost.
+const LOST: f64 = RATE as f64 * 0.005;
+
 /// The last few seconds of recorded sound. Positions count frames since the start.
 pub struct Timeline {
     samples: Vec<f32>,
@@ -33,14 +37,25 @@ impl Default for Timeline {
 }
 
 impl Timeline {
-    /// Adds a packet whose first frame was recorded at `time`, in units of 100 ns.
+    /// Adds a packet whose first frame was recorded at `time`, in units of 100 ns. Sound that was
+    /// lost before it becomes silence, so that everything after it stays in its place.
     pub fn push(&mut self, samples: &[f32], time: u64) {
+        let lost = self.live(time) - self.written as f64;
+        if self.written > 0 && lost > LOST {
+            for _ in 0..(lost.round() as u64).min(self.capacity) {
+                self.append(&[0.0; CHANNELS]);
+            }
+        }
         self.stamp = (self.written, time);
         for frame in samples.chunks_exact(CHANNELS) {
-            let at = (self.written % self.capacity) as usize * CHANNELS;
-            self.samples[at..at + CHANNELS].copy_from_slice(frame);
-            self.written += 1;
+            self.append(frame);
         }
+    }
+
+    fn append(&mut self, frame: &[f32]) {
+        let at = (self.written % self.capacity) as usize * CHANNELS;
+        self.samples[at..at + CHANNELS].copy_from_slice(frame);
+        self.written += 1;
     }
 
     pub fn written(&self) -> u64 {
@@ -302,6 +317,45 @@ mod tests {
                 step < 450 || off.abs() < 48.0,
                 "step {step}: {off} frames off"
             );
+        }
+    }
+
+    /// Loses `lost` ms of recording after five seconds. Returns how many ms are silent from then on,
+    /// and how many repeat the sound from before.
+    fn lose(lost: u64, delay_ms: f64) -> (usize, usize) {
+        let (mut timeline, mut reader) = (Timeline::default(), Reader::default());
+        let (mut next, mut silent, mut repeated) = (0, 0, 0);
+        let mut out = vec![0.0; 480 * CHANNELS];
+        for step in 0..1000 {
+            // The least favourable moment: each packet is there 10.6 ms ahead, and needed just then.
+            let now = 109.3 + step as f64 * 10.0;
+            while next as f64 - 10.6 <= now {
+                if !(5000..5000 + lost).contains(&next) {
+                    let sound = if next < 5000 { 0.1 } else { 0.2 };
+                    timeline.push(&vec![sound; 480 * CHANNELS], next * 10_000);
+                }
+                next += 10;
+            }
+            let live = timeline.live((now * 1e4) as u64);
+            reader.read(&timeline, live, delay_ms * 48.0, &mut out);
+            for (ms, frame) in out.iter().step_by(48 * CHANNELS).enumerate() {
+                let sent = now + ms as f64 - delay_ms;
+                silent += (sent > 4900.0 && frame.abs() < 0.05) as usize;
+                repeated += (sent > 5020.0 && (frame - 0.1).abs() < 0.02) as usize;
+            }
+        }
+        (silent, repeated)
+    }
+
+    #[test]
+    fn lost_sound_leaves_only_its_own_gap() {
+        for lost in [0, 10, 30, 200, 1000] {
+            for delay_ms in [0.0, 165.0] {
+                let (silent, repeated) = lose(lost, delay_ms);
+                println!("{lost} ms lost, delay {delay_ms}: {silent} silent, {repeated} repeated");
+                assert!(silent.abs_diff(lost as usize) <= 3, "{silent} ms silent");
+                assert!(repeated <= 3, "{repeated} ms repeated");
+            }
         }
     }
 

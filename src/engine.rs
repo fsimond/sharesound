@@ -250,7 +250,9 @@ fn play(state: &State, output: &Output) -> Result<()> {
                 let ran_out = lasts.is_some_and(|end| now > end);
                 let left = (queued + out.len() / CHANNELS) as f32 / RATE as f32;
                 lasts = Some(now + Duration::from_secs_f32(left + PERIOD_MS / 1000.0));
-                if ran_out || reader.starved(&timeline) {
+                // Without a recording there is nothing to be late with.
+                let recording = state.recording.load(Relaxed);
+                if recording && (ran_out || reader.starved(&timeline)) {
                     output.gaps.fetch_add(1, Relaxed);
                 }
             }

@@ -101,10 +101,15 @@ impl App {
         device::init_com();
         let mut config = Config::load();
         let saved = config.clone();
-        leave_source(&mut config);
+        // After a run that was cut short, Windows may be off the source already, but it would still
+        // fall back to it later.
+        let cut_short = config.restore.is_some();
+        if !cut_short || device::leave(&config.source, config.restore.as_deref()).is_ok() {
+            leave_source(&mut config);
+        }
 
         let first = device::list().unwrap_or_default();
-        if !first.iter().any(|d| d.id == config.source) {
+        if config.source.is_empty() {
             // A digital output usually has nothing plugged in, so nobody hears it.
             let used = |d: &Device| config.headphones.iter().any(|h| h.id == d.id);
             let silent = first
@@ -330,6 +335,14 @@ impl App {
             (WAITING, problem)
         } else if state.is_none() {
             (WAITING, "Not sharing: Windows plays on one device only.")
+        } else if state
+            .as_ref()
+            .is_some_and(|state| !state.recording.load(Relaxed))
+        {
+            (
+                WAITING,
+                "The silent output is not available. Connect it, or stop and choose another.",
+            )
         } else if bypassed {
             (
                 WAITING,
@@ -379,11 +392,18 @@ impl App {
         ui.separator();
         ui.label("Silent output that Windows plays to");
         let taken = self.taken(None);
-        ui.add_enabled_ui(!running, |ui| {
-            if let Some(device) = pick(ui, "source", &self.config.source, "", devices, &taken) {
-                self.config.source = device.id;
-            }
+        let source = &self.config.source;
+        let missing = if source.is_empty() {
+            ""
+        } else {
+            "Not available at the moment"
+        };
+        let choice = ui.add_enabled_ui(!running, |ui| {
+            pick(ui, "source", source, missing, devices, &taken)
         });
+        if let Some(device) = choice.inner {
+            self.config.source = device.id;
+        }
         ui.weak(
             "Pick one with nothing plugged in. Windows returns to its usual output when you stop.",
         );
