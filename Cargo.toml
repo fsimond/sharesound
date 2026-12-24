@@ -41,3 +41,12 @@ opt-level = 2
 
 [profile.release]
 lto = "thin"
+
+# For the checks on GitHub, where building fast matters more than running fast.
+[profile.ci]
+inherits = "dev"
+debug = false
+incremental = false
+
+[profile.ci.package."*"]
+opt-level = 0
