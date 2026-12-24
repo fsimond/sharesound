@@ -9,8 +9,9 @@ from pathlib import Path
 from PIL import Image, ImageDraw
 
 N = 1024
-TOP, BOTTOM = (58, 196, 128), (20, 120, 84)
-WHITE, MINT = (255, 255, 255), (168, 240, 200)
+# Close to the blue of Bluetooth.
+TOP, BOTTOM = (40, 150, 255), (0, 92, 214)
+WHITE, PALE = (255, 255, 255), (190, 225, 255)
 
 
 def draw(small):
@@ -41,7 +42,7 @@ def draw(small):
         left = x - cup * (0.62 if side < 0 else 0.38)
         d.rounded_rectangle((left, 536, left + cup, 836), cup * 0.42, fill=WHITE)
 
-    arc(560, 150 if small else 160, 208, 332, line, WHITE if small else MINT)
+    arc(560, 150 if small else 160, 208, 332, line, WHITE if small else PALE)
     dot = 78 if small else 66
     d.ellipse((512 - dot, 640 - dot, 512 + dot, 640 + dot), fill=WHITE)
     return icon
