@@ -1,11 +1,12 @@
 //! Measures the whole path on real devices: plays very quiet noise on a source, lets the engine
-//! copy it to two outputs, records those, and compares when the noise came out of each.
-//! The Windows default output is not changed.
-//! `cargo run --release --example synccheck -- SOURCE OUTPUT1 OUTPUT2 [seconds]`
+//! copy it to the outputs, records those, and compares when the noise came out of each.
+//! The last output joins after two seconds. Halfway, it gets 200 ms more delay. The first one
+//! leaves near the end. The Windows default output is not changed.
+//! `cargo run --release --example synccheck -- SECONDS SOURCE OUTPUT...`
 
 use sharesound::device::{self, Player, RATE, Recorder};
-use sharesound::engine::{Engine, State};
-use std::sync::Arc;
+use sharesound::engine::Engine;
+use std::sync::atomic::Ordering::Relaxed;
 use std::time::{Duration, Instant};
 
 const WINDOW: usize = 9600;
@@ -55,40 +56,44 @@ fn locate(needle: &[f32], hay: &[f32]) -> (usize, f32) {
 fn main() -> windows_core::Result<()> {
     device::init_com();
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let seconds: usize = args.get(3).map_or(40, |s| s.parse().unwrap());
+    let seconds: usize = args[0].parse().expect("SECONDS first");
     let devices = device::list()?;
-    let ids: Vec<String> = args[..3]
+    let find = |n: &String| devices.iter().find(|d| d.connected && d.name.contains(n));
+    let ids: Vec<&str> = args[1..]
         .iter()
-        .map(|n| {
-            devices
-                .iter()
-                .find(|d| d.connected && d.name.contains(n))
-                .expect("no such device")
-                .id
-                .clone()
-        })
+        .map(|n| find(n).expect("no such device").id.as_str())
         .collect();
+    let (source, outputs) = (ids[0], &ids[1..]);
+    let last = outputs.len() - 1;
 
-    let state = Arc::new(State::default());
-    state.outputs.iter().for_each(|o| o.volume.set(1.0));
-    // With the same output given twice, only the first copy is heard.
-    if ids[1] == ids[2] {
-        state.outputs[1].volume.set(0.0);
-    }
-    let engine = Engine::start(&ids[0], [&ids[1], &ids[2]], state.clone(), None);
-    let player = Player::open(&ids[0])?;
+    let mut engine = Engine::start(source, None);
+    let player = Player::open(source)?;
     let recorders: Vec<Recorder> = ids
         .iter()
         .map(|id| Recorder::open(id))
         .collect::<Result<_, _>>()?;
-    let mut tracks: [Track; 3] = Default::default();
+    let mut tracks: Vec<Track> = ids.iter().map(|_| Track::default()).collect();
     let mut seed = 1u32;
     let start = Instant::now();
     let total = Duration::from_secs(seconds as u64);
     while start.elapsed() < total {
-        // Halfway, delay the second output by 200 ms.
-        if start.elapsed() > total / 2 {
-            state.outputs[1].delay_ms.set(200.0);
+        let time = start.elapsed();
+        let from = (time > total - Duration::from_secs(1) && last > 0) as usize;
+        let to = if time > Duration::from_secs(2) || last == 0 {
+            last + 1
+        } else {
+            last
+        };
+        engine.set_outputs(&outputs[from..to]);
+        for (index, id) in outputs.iter().enumerate() {
+            if let Some(output) = engine.state.output(id) {
+                output.volume.set(1.0);
+                output.delay_ms.set(if index == last && time > total / 2 {
+                    200.0
+                } else {
+                    0.0
+                });
+            }
         }
         player.play(|out, _| {
             for frame in out.chunks_exact_mut(2) {
@@ -103,15 +108,20 @@ fn main() -> windows_core::Result<()> {
             })?;
         }
     }
+    for (name, id) in args[2..].iter().zip(outputs) {
+        match engine.state.output(id) {
+            Some(o) => println!(
+                "{name}: playing {}, gaps {}",
+                o.playing.load(Relaxed),
+                o.gaps.load(Relaxed)
+            ),
+            None => println!("{name}: left"),
+        }
+    }
     drop(engine);
-    let gaps = [0, 1].map(|i| {
-        state.outputs[i]
-            .gaps
-            .load(std::sync::atomic::Ordering::Relaxed)
-    });
-    println!("gaps: {gaps:?}");
-    println!("  time   out1 latency  out2 latency  difference   match");
-    let steps: Vec<usize> = (2..seconds - 3).step_by((seconds / 6).max(1)).collect();
+
+    println!("latency in ms (match), one column per output");
+    let steps: Vec<usize> = (1..seconds - 3).step_by((seconds / 6).max(1)).collect();
     let rows: Vec<String> = std::thread::scope(|scope| {
         let jobs: Vec<_> = steps
             .iter()
@@ -121,24 +131,13 @@ fn main() -> windows_core::Result<()> {
                     let at = second * RATE as usize;
                     let needle = &tracks[0].samples[at..at + WINDOW];
                     let sent = tracks[0].time(at);
-                    let found: Vec<(f64, f32)> = tracks[1..]
-                        .iter()
-                        .map(|track| {
-                            let from = track.frame_at(sent);
-                            let hay =
-                                &track.samples[from..(from + 48_000).min(track.samples.len())];
-                            let (offset, quality) = locate(needle, hay);
-                            (track.time(from + offset) - sent, quality)
-                        })
-                        .collect();
-                    format!(
-                        "{second:4} s   {:9.2} ms  {:9.2} ms  {:7.2} ms   {:.3} {:.3}",
-                        found[0].0,
-                        found[1].0,
-                        found[1].0 - found[0].0,
-                        found[0].1,
-                        found[1].1
-                    )
+                    let cells = tracks[1..].iter().map(|track| {
+                        let from = track.frame_at(sent);
+                        let hay = &track.samples[from..(from + 48_000).min(track.samples.len())];
+                        let (offset, quality) = locate(needle, hay);
+                        format!("{:9.2} ({quality:.3})", track.time(from + offset) - sent)
+                    });
+                    format!("{second:4} s {}", cells.collect::<Vec<_>>().join(" "))
                 })
             })
             .collect();

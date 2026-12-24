@@ -2,7 +2,7 @@
 name = "sharesound"
 version = "0.1.0"
 edition = "2024"
-description = "Play the PC's sound on two Bluetooth headphones at once"
+description = "Play the PC's sound on several Bluetooth headphones at once"
 
 [dependencies]
 eframe = "0.38.1"

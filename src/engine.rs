@@ -31,6 +31,7 @@ impl Shared {
 
 #[derive(Default)]
 pub struct Output {
+    pub id: String,
     pub delay_ms: Shared,
     pub volume: Shared,
     /// The loudest recent sample, for the level bar.
@@ -40,16 +41,26 @@ pub struct Output {
     pub opened: AtomicU32,
     /// How many blocks came too late from the recording.
     pub gaps: AtomicU32,
+    stop: AtomicBool,
 }
 
 #[derive(Default)]
 pub struct State {
-    pub outputs: [Output; 2],
+    outputs: Mutex<Vec<Arc<Output>>>,
+    /// Set while Windows plays to some other device, which the user or Windows itself chose.
+    pub bypassed: AtomicBool,
     pub recording: AtomicBool,
     /// Plays a click every second, to set the delays by ear.
     pub clicks: AtomicBool,
     timeline: Mutex<Timeline>,
     stop: AtomicBool,
+}
+
+impl State {
+    pub fn output(&self, id: &str) -> Option<Arc<Output>> {
+        let outputs = self.outputs.lock().unwrap();
+        outputs.iter().find(|output| output.id == id).cloned()
+    }
 }
 
 pub struct Engine {
@@ -58,54 +69,69 @@ pub struct Engine {
 }
 
 impl Engine {
-    /// Starts playing `source` on both `outputs`. With `previous` set, Windows is switched to the
-    /// source, and back to `previous` when the engine stops.
-    pub fn start(
-        source: &str,
-        outputs: [&str; 2],
-        state: Arc<State>,
-        previous: Option<String>,
-    ) -> Self {
-        let mut threads = Vec::new();
-        let mut spawn = |work: Box<dyn FnOnce(&State) + Send>| {
-            let state = state.clone();
-            threads.push(thread::spawn(move || {
-                device::init_com();
-                work(&state);
-            }));
+    /// Starts recording `source`. Nothing plays until `set_outputs`. With `previous` set, Windows is
+    /// switched to the source, and back to `previous` when the engine stops.
+    pub fn start(source: &str, previous: Option<String>) -> Self {
+        let mut engine = Self {
+            state: Arc::default(),
+            threads: Vec::new(),
         };
-
         let id = source.to_string();
-        spawn(Box::new(move |state| {
-            retry(state, &state.recording, || record(state, &id));
-        }));
+        engine.spawn(move |state| retry(&[&state.stop], &state.recording, || record(state, &id)));
         // A device with nothing to play stops, and the recording with it. Silence keeps it going.
         let id = source.to_string();
-        spawn(Box::new(move |state| {
-            retry(state, &AtomicBool::new(false), || {
+        engine.spawn(move |state| {
+            retry(&[&state.stop], &AtomicBool::new(false), || {
                 let player = Player::open(&id)?;
                 while !state.stop.load(Relaxed) {
                     player.play(|out, _| out.fill(0.0))?;
                 }
                 Ok(())
             });
-        }));
-        for (index, id) in outputs.into_iter().enumerate() {
-            let id = id.to_string();
-            spawn(Box::new(move |state| {
-                let output = &state.outputs[index];
-                retry(state, &output.playing, || play(state, output, &id));
-                output.level.set(0.0);
-            }));
-        }
+        });
         if let Some(previous) = previous {
             let source = source.to_string();
-            let outputs = outputs.map(str::to_string);
-            spawn(Box::new(move |state| {
-                hold_default(state, &source, &outputs, &previous)
-            }));
+            engine.spawn(move |state| hold_default(state, &source, &previous));
         }
-        Self { state, threads }
+        engine
+    }
+
+    fn spawn(&mut self, work: impl FnOnce(&State) + Send + 'static) {
+        let state = self.state.clone();
+        self.threads.push(thread::spawn(move || {
+            device::init_com();
+            work(&state);
+        }));
+    }
+
+    /// Plays on exactly these devices: new ones join, missing ones stop, and the others go on
+    /// undisturbed. New ones stay silent until their volume is set.
+    pub fn set_outputs(&mut self, ids: &[&str]) {
+        let state = self.state.clone();
+        let mut outputs = state.outputs.lock().unwrap();
+        outputs.retain(|output| {
+            let keep = ids.contains(&output.id.as_str());
+            if !keep {
+                output.stop.store(true, Relaxed);
+            }
+            keep
+        });
+        for id in ids {
+            if outputs.iter().any(|output| output.id == *id) {
+                continue;
+            }
+            let output = Arc::new(Output {
+                id: id.to_string(),
+                ..Default::default()
+            });
+            outputs.push(output.clone());
+            self.spawn(move |state| {
+                retry(&[&state.stop, &output.stop], &output.playing, || {
+                    play(state, &output)
+                });
+            });
+        }
+        self.threads.retain(|thread| !thread.is_finished());
     }
 }
 
@@ -118,24 +144,29 @@ impl Drop for Engine {
     }
 }
 
-fn pause(state: &State, time: Duration) {
-    let step = Duration::from_millis(50);
-    let mut left = time;
-    while !left.is_zero() && !state.stop.load(Relaxed) {
-        thread::sleep(step.min(left));
-        left = left.saturating_sub(step);
+fn stopped(stops: &[&AtomicBool]) -> bool {
+    stops.iter().any(|stop| stop.load(Relaxed))
+}
+
+/// Waits for a second, or until one of `stops` is set.
+fn pause(stops: &[&AtomicBool]) {
+    for _ in 0..20 {
+        if !stopped(stops) {
+            thread::sleep(Duration::from_millis(50));
+        }
     }
 }
 
-/// Runs `work` again after a failure, such as a headphone that is switched off, until the end.
-fn retry(state: &State, running: &AtomicBool, mut work: impl FnMut() -> Result<()>) {
+/// Runs `work` again after a failure, such as a headphone that is switched off, until one of
+/// `stops` is set.
+fn retry(stops: &[&AtomicBool], running: &AtomicBool, mut work: impl FnMut() -> Result<()>) {
     unsafe {
         let _ = AvSetMmThreadCharacteristicsW(w!("Pro Audio"), &mut 0);
     }
-    while !state.stop.load(Relaxed) {
+    while !stopped(stops) {
         let _ = work();
         running.store(false, Relaxed);
-        pause(state, Duration::from_secs(1));
+        pause(stops);
     }
 }
 
@@ -168,13 +199,13 @@ fn add_clicks(samples: &mut [f32], start: u64) {
     }
 }
 
-fn play(state: &State, output: &Output, id: &str) -> Result<()> {
-    let player = Player::open(id)?;
+fn play(state: &State, output: &Output) -> Result<()> {
+    let player = Player::open(&output.id)?;
     let mut reader = Reader::default();
     let mut volume = 0.0;
     output.opened.fetch_add(1, Relaxed);
     output.playing.store(true, Relaxed);
-    while !state.stop.load(Relaxed) {
+    while !stopped(&[&state.stop, &output.stop]) {
         player.play(|out, queued| {
             let delay = BASE_MS + output.delay_ms.get().clamp(0.0, MAX_DELAY_MS);
             let distance = (delay * RATE as f32 / 1000.0) as f64;
@@ -207,13 +238,17 @@ fn play(state: &State, output: &Output, id: &str) -> Result<()> {
 
 /// Windows moves its default output to a headphone as soon as it connects, which would bypass the
 /// app. This moves it back to the source, but respects any other choice the user makes.
-fn hold_default(state: &State, source: &str, outputs: &[String; 2], previous: &str) {
+fn hold_default(state: &State, source: &str, previous: &str) {
     let _ = device::set_default(source);
     while !state.stop.load(Relaxed) {
-        pause(state, Duration::from_secs(1));
-        if device::default_id().is_ok_and(|now| outputs.contains(&now)) {
-            let _ = device::set_default(source);
+        pause(&[&state.stop]);
+        let Ok(mut now) = device::default_id() else {
+            continue;
+        };
+        if state.output(&now).is_some() && device::set_default(source).is_ok() {
+            now = source.to_string();
         }
+        state.bypassed.store(now != source, Relaxed);
     }
     let _ = device::leave(source, Some(previous));
 }

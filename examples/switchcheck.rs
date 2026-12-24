@@ -3,8 +3,7 @@
 //! `cargo run --release --example switchcheck -- SOURCE OUTPUT2`
 
 use sharesound::device::{self, Recorder};
-use sharesound::engine::{Engine, State};
-use std::sync::Arc;
+use sharesound::engine::Engine;
 use std::sync::atomic::Ordering::Relaxed;
 use std::time::{Duration, Instant};
 
@@ -41,19 +40,14 @@ fn main() -> windows_core::Result<()> {
     }
 
     println!("before:           {}", name(&usual));
-    let state = Arc::new(State::default());
-    let engine = Engine::start(
-        &source,
-        [&usual, &other],
-        state.clone(),
-        Some(usual.clone()),
-    );
+    let mut engine = Engine::start(&source, Some(usual.clone()));
+    engine.set_outputs(&[&usual, &other]);
     std::thread::sleep(Duration::from_millis(700));
     println!("running:          {}", name(&device::default_id()?));
     device::set_default(&usual)?;
     std::thread::sleep(Duration::from_millis(1500));
     println!("after a takeover: {}", name(&device::default_id()?));
-    let [a, b] = [0, 1].map(|i| state.outputs[i].playing.load(Relaxed));
+    let [a, b] = [&usual, &other].map(|id| engine.state.output(id).unwrap().playing.load(Relaxed));
     println!("playing:          connected output {a}, switched-off headphone {b}");
     let stopping = Instant::now();
     drop(engine);
@@ -74,12 +68,8 @@ fn main() -> windows_core::Result<()> {
     ranks("ranks");
 
     // The usual output was a headphone that has been switched off in the meantime.
-    let engine = Engine::start(
-        &source,
-        [&usual, &other],
-        Arc::default(),
-        Some(other.clone()),
-    );
+    let mut engine = Engine::start(&source, Some(other.clone()));
+    engine.set_outputs(&[&usual, &other]);
     std::thread::sleep(Duration::from_millis(1500));
     drop(engine);
     println!("usual one gone:   {}", name(&device::default_id()?));
