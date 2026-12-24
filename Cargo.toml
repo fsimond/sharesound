@@ -1,0 +1,41 @@
+[package]
+name = "sharesound"
+version = "0.1.0"
+edition = "2024"
+description = "Play the PC's sound on two Bluetooth headphones at once"
+
+[dependencies]
+eframe = "0.38.1"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+windows-core = "0.101.0"
+
+[dependencies.windows]
+version = "0.101"
+features = [
+    "Win32_Foundation",
+    "Win32_Devices_FunctionDiscovery",
+    "Win32_Media_Audio",
+    "Win32_Media_Audio_Endpoints",
+
+    "Win32_Media_KernelStreaming",
+    "Win32_Media_Multimedia",
+    "Win32_Security",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Performance",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+    "Win32_System_Variant",
+    "Win32_UI_Shell_PropertiesSystem",
+]
+
+# The audio threads must keep up even in a debug build.
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+lto = "thin"
